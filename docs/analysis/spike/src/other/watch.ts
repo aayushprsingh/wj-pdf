@@ -1,0 +1,2 @@
+import { computed, onWrite } from '#signals'; import type { Watch } from '../core/engine';
+export const watch: Watch = (read, act) => { const value = computed(read); let last = value(), on = true, queued = false; act(last); const off = onWrite(() => { if (queued) return; queued = true; queueMicrotask(() => { queued = false; if (!on) return; const v = value(); if (!Object.is(v, last)) { last = v; act(v); } }); }); return () => { on = false; off(); }; };

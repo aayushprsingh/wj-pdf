@@ -1,0 +1,1 @@
+{"compilerOptions":{"strict":true,"skipLibCheck":true,"isolatedModules":true,"importHelpers":true,"target":"ES2022","module":"preserve","lib":["ES2023","DOM","DOM.Iterable"],"types":[],"paths":{"#signals":["./src/core/signals.angular.ts"]}},"angularCompilerOptions":{"strictTemplates":true},"files":["src/main-ng2.ts"]}

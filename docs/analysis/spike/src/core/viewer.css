@@ -1,0 +1,10 @@
+wj-pdf-viewer { display: block; height: 100% }
+.wj-pdf-scroller { height: 100%; overflow: auto; background: #777; overflow-anchor: none }
+.wj-pdf-track { position: relative; margin-inline: auto; min-width: 100% }
+.wj-pdf-page { position: absolute; left: 0; right: 0; margin-inline: auto; background: #fff; --scale-round-x: 1px; --scale-round-y: 1px }
+.wj-pdf-page .surface, .wj-pdf-page canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+.wj-pdf-page .link { position: absolute }
+.textLayer { position: absolute; inset: 0; overflow: clip; line-height: 1; text-size-adjust: none; transform-origin: 0 0; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)) }
+.textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0 0 }
+.textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) { --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)) }
+.textLayer .markedContent { display: contents }
