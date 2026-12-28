@@ -1,6 +1,18 @@
 # wj-pdf: a PDF viewer component built on signals
 
-Status: draft, not reviewed. The name `wj-pdf` is a working name.
+Status: draft, revised after [the egm review](reviews/wj-pdf-plan-review.md) of 2026-12-28. The name is a working name.
+
+## Terms
+
+- **pdf.js**: Mozilla's library that reads and draws PDFs. The version tried is 6.5.438.
+- **Parsing worker**: the web worker of pdf.js that reads the file. It is always used.
+- **Render worker**: a second, optional worker of pdf.js that draws the pages away from the main thread.
+- **First ink**: the first visible drawing of a page. **Finished page**: the page drawn completely.
+- **Mounted page**: a page that has elements in the DOM.
+- **wj-grid**: the sister project, a data grid (`wojciechjablonski96/wj-grid`). Its design #796
+  (`docs/designs/wj-grid-796-react-and-vue.md`) says how one engine serves Angular, React and Vue. Its decisions are
+  cited here as "#796 D2"; a plain "D2" is a decision of this document.
+- **egm** and **ecc**: the Claude Code plugins used for reviews of documents and for the development workflow.
 
 ## Problem
 
@@ -9,57 +21,61 @@ An Angular app that shows a PDF inside its own page has these options today:
 - An iframe, or the browser's own viewer: the app cannot style it, follow its page or react to it.
 - `ng2-pdf-viewer`: an Angular component around Mozilla's `PDFViewer` class. That class owns the DOM and
   the state, and the component copies values in and out.
-- `ngx-extended-pdf-viewer`: a whole application with toolbar and editor, about 58 MB unpacked.
+- `ngx-extended-pdf-viewer`: a whole application with toolbar and editor. Version 32.1.6 is about 58 MB unpacked.
 
-We want a component to embed, whose state is signals and whose DOM is ours. pdf.js only parses and draws.
+We want a component to embed, whose state is signals and whose DOM is ours.
 
 ## Goals
 
+- Built on the core of pdf.js, which parses and draws and nothing else.
 - `<wj-pdf-viewer [src] [(page)] [(zoom)]>` in a zoneless Angular app, with no iframe.
-- Only the pages near the visible ones are in the DOM, whatever the length of the document.
-- Selectable text, links, search, outline, thumbnails, rotation, passwords.
-- The same engine under a React and a Vue component.
+- The number of mounted pages does not depend on the length of the document. Supported and tested up to 2,000 pages.
+- 0.1: scrolling, zoom, rotation, passwords, selectable text, links.
+- 0.2: search, outline, thumbnails, keyboard and screen reader use, texts that the app can translate.
+- 1.0: works in an app with server-side rendering; right-to-left documents are selected and searched correctly.
+- After 0.2: the same engine under a React and a Vue component.
+- Browsers: the last two versions of Chrome, Edge, Firefox and Safari, iOS included.
 
 ## Non-goals
 
 - No built-in toolbar: the app builds it from the component's signals. The docs show one.
 - No editing, annotation authoring or digital signatures.
 - No use of `pdfjs-dist/web/pdf_viewer.mjs`.
-- Fillable forms and printing are not in 1.0 (see Open decisions).
+- No own pinch gesture on touch screens: the browser's page zoom stays available.
+- Fillable forms and printing are not in 1.0 (see Open decisions). Until then form fields are drawn as pictures, and
+  the browser's print shows only the mounted pages.
 
 ## Evidence
 
-Measured on a throwaway spike (`docs/analysis/spike/`) in headless Chromium, with pages of 1000×900. Medians of 5 runs.
-"Heavy" is 40 pages with 40,000 curves each; "big" is 500 pages of mixed sizes, 10.8 MB.
+Measured on a throwaway prototype, in headless Chromium on one Windows machine, in a 1000×900 window. Scripts and full
+results are in [the spike](analysis/spike/README.md). "Heavy" is 40 pages with 40,000 curves each.
 
-| Measure | Spike, render worker | Spike, main thread | ng2-pdf-viewer 11.1.0 |
-| :-- | --: | --: | --: |
-| Angular app, estimated transfer | 153 kB | 153 kB | 199 kB |
-| big: first drawing visible | 242 ms | 285 ms | 289 ms |
-| big: frame time while scrolling, p95 | 18 ms | 18 ms | 24 ms |
-| heavy: first drawing visible | 696 ms | 324 ms | 670 ms |
-| heavy: frame time while scrolling, p95 | 20 ms | 76 ms | 75 ms |
-| heavy: sum of tasks over 50 ms while scrolling | 0 ms | **4259 ms** | 168 ms |
+| Heavy file, medians of 5 runs                 | Ours, render worker | ng2, render worker | Ours, main thread | ng2, main thread |
+| :-------------------------------------------- | ------------------: | -----------------: | ----------------: | ---------------: |
+| First ink                                     |              806 ms |             696 ms |            705 ms |           635 ms |
+| Frame time while scrolling, p95               |               19 ms |              32 ms |             72 ms |            74 ms |
+| Tasks over 50 ms while scrolling, full length |                0 ms |               0 ms |              0 ms |           170 ms |
 
-"First drawing visible" is the first ink on the canvas, not the finished page. In a separate run the spike finished the
-first heavy page after about 1.1 s with the render worker. This was not measured for ng2-pdf-viewer. Times vary
-between runs: the same first drawing took 909 ms in that run.
+ng2-pdf-viewer does not turn the render worker on by itself; the test did it through pdf.js's global setting.
 
-The pdf.js worker is a separate file of 379 kB gzip.
+What this says:
 
-Also checked in the spike: internal links; place kept on zoom; search over 500 pages in about 1.1 s (first
-version only, not in the shared engine); 20 document changes without growth of workers or JS heap; no
-worker left after closing; no console errors under a strict Content Security Policy.
+- **Speed is not the reason to build this.** The large gain comes from the render worker of pdf.js, which
+  ng2-pdf-viewer can use too. With the same setting the two are close: ours scrolls a little better, ng2 shows the
+  first ink of a heavy page a little earlier.
+- The Angular app is smaller: 153 kB against 199 kB of estimated transfer in the Angular build. Both also download the
+  parsing worker (379 kB gzip) and, when used, the render worker.
+- One engine under Angular, React and Vue works: the three pass the same checks of links, place kept on zoom, end of
+  document, 20 document changes without growth of workers or JS heap, and no worker left after closing.
+- No console errors with a Content Security Policy that allows `script-src 'self' 'wasm-unsafe-eval'`,
+  `worker-src 'self'` and `style-src 'self' 'unsafe-inline'`. A policy without `'unsafe-inline'` was not tried.
 
-Two defects were found and fixed in the spike, and one is open:
+Defects found in the prototype, which the library must not repeat:
 
-1. Fixed: React lost its place after a zoom, because the reported page was briefly computed from new offsets and an old
-   scroll position. The page now follows the anchor (D4). Angular, React and Vue pass the same checks.
-2. Fixed: the first drawing of the heavy file took 1255 ms with the render worker. It takes 696 ms with one drawing at a
-   time, the visible page first, and the canvas shown while it is drawn (D5).
-3. **Open: without the render worker, heavy pages block the main thread while scrolling.** The sum was 192 ms before
-   fix 2 and 4259 ms after it. Showing the canvas while it is drawn is not the cause: the sum is as high without it. The
-   queue is the suspect, not verified. It matters where the render worker is not available (step 2). Step 5 must solve it.
+1. The page was computed from new offsets and an old scroll position. React then jumped after a zoom. Fixed by D4.
+2. Attaching a canvas before drawing on it made the main thread block for 3 to 4 s in total on the heavy file, when there
+   is no render worker. Attaching it when finished brings the sum to the level of ng2-pdf-viewer. Fixed by D5.
+3. `goTo(40)` on a document of 40 pages reports page 39 when the last page is shorter than the window. Open: D4 has the rule.
 
 Not tested: Firefox, Safari, touch, high-density screens, canvas and worker memory, screen readers, SSR,
 slow networks, password, rotation, right-to-left text, selection across pages that leave the DOM.
@@ -67,266 +83,377 @@ slow networks, password, rotation, right-to-left text, selection across pages th
 ## Architecture
 
 - **D1. pdf.js is used through its core API only.** `getDocument`, page rendering and `TextLayer`. Links are
-  our own anchors. The viewer, its CSS and its event bus are not used.
-- **D2. One engine, thin components.** `core/` holds loading, layout, render queue, search and state, and
-  imports no framework. A component only creates the scroller and the page hosts.
-- **D3. Signals come from one file, `core/signals.ts`.** It re-exports Angular's. The React and Vue builds
-  replace it with our own small implementation. This is D2 of wj-grid #796.
-- **D4. The page is state, not a reading of the scroll position.** An anchor (page, part of the page) is the
-  only truth. Scrolling writes it; zoom, resize and late page sizes restore the scroll position from it.
-- **D5. One render queue per viewer.** One drawing at a time, nearest to the current page first. A page that
-  leaves the window is cancelled and its canvas is set to width 0.
-- **D6. Zoom is CSS first.** The old drawing is stretched at once, and pages are redrawn 150 ms after the
-  scale stops changing.
-- **D7. The app serves pdf.js's files.** `provideWjPdf({ assets: '/pdfjs/' })` says where. The docs give the
-  `angular.json` entry that copies them. `pdfjs-dist` is a peer dependency, so worker and API versions match.
-- **D8. Everything opened has a clean-up.** Loading returns a function that destroys the task and its worker.
-- **D9. Own repository, one package per framework.** `@wojciechjablonski/pdf-angular`, then `pdf-react` and
-  `pdf-vue`. Each package contains the shared source; no shared npm package. This is D5 of wj-grid #796.
-- **D10. Angular 22.2 is the minimum**, as for wj-grid. `resource()` is stable from 22.0.
+  our own anchors. The viewer of pdf.js, its CSS and its event bus are not used.
+- **D2. One engine, thin components.** `core/` holds loading, layout, render queue, search and state, and imports no
+  framework, except through `core/signals.ts` (D3). `core/engine.ts` joins the parts. It offers a component:
+  `attach(scroller)`, `load(src)`, `paint(index, host)`, `goTo(page, position?)`, `keepPlace()` and the state as signals.
+  The framework supplies one function, `watch(read, act)`, which runs `act` when what `read` returns changes, and calls
+  `keepPlace()` after each render. The component creates the scroller and the page hosts.
+- **D3. Signals come from one file, `core/signals.ts`.** It re-exports Angular's. The React and Vue builds replace the
+  file with our own implementation. As #796 D2 asks: the core changes related values inside `batch()` from the first step,
+  the published types name no `@angular/` import, and an engine notifies only its own component.
+- **D4. The page is state, not a reading of the scroll position.** An anchor (page, and part of its height) is the only
+  truth. Scrolling by the user writes it. Zoom, resize, rotation, late page sizes and `goTo` set the scroll position from
+  it, and the scroll events they cause do not write it. The current page is the one at the top edge of the window; when the
+  user reaches the end of the scroll, it is the last page.
+- **D5. One render queue per viewer.** One drawing at a time. Jobs have a key and a priority: pages before thumbnails, then
+  the nearest to the current page, the next before the previous. A job is cancelled when its page is unmounted. With the
+  render worker the canvas is shown while it is drawn; on the main thread only when finished. A redraw replaces the old
+  canvas when finished.
+- **D6. Zoom is CSS first.** The old drawing is stretched at once, and pages are redrawn 150 ms after the scale stops
+  changing. The scale of a drawing includes the pixel ratio of the screen, so a move to another screen redraws.
+- **D7. The app serves pdf.js's files.** `provideWjPdf()` says where, and the docs give the `angular.json` entry that
+  copies them. `pdfjs-dist` is a peer dependency. Worker URLs end in `?v=<version>`, so that a cached old worker is not
+  used after an upgrade. pdf.js is imported on demand, in `core/loader.ts` only. Its worker settings are global to
+  the page: we set them when they are empty, and otherwise use what is there and warn in development mode.
+- **D8. Everything opened has a clean-up.** Loading returns a function that destroys the task and its worker. An
+  unmounted page releases its canvas, also that of an unfinished drawing, and calls pdf.js's `cleanup()`.
+- **D9. Canvas area is limited.** Above the limit that step 1 finds, a page is drawn at a lower resolution and stretched.
+- **D10. A selection may keep pages mounted.** Visible pages and one on each side are mounted. Pages between the two ends of
+  a selection also stay, with the text layer and without canvas, up to 50. The text copied from a longer selection ends
+  at the 50th page, and the docs say so.
+- **D11. Search keeps the text by page in the engine.** Hits are page and character range, so they exist for pages that are
+  not mounted. A mounted page paints its own hits with the CSS Custom Highlight API. The highlight is one for the whole
+  browser page, and each viewer adds and removes its own ranges.
+- **D12. Outline and thumbnails are separate components.** They take the viewer as input (`[viewer]="viewer"`), read its
+  signals and call `goTo`. An app that does not use them does not download them.
+- **D13. One package per framework.** `@wojciechjablonski/pdf-angular`, then `pdf-react` and `pdf-vue`. Each contains the
+  shared source; there is no shared npm package. This is #796 D5. Names are assumed.
+- **D14. Angular 22.2 is the minimum**, the same as wj-grid, so that one app can use both.
 
 ### Public API of 0.1
 
-| Kind | Members |
-| :-- | :-- |
-| Inputs | `src: string \| URL \| Uint8Array \| null`, `password: string \| null`, `rotation: 0 \| 90 \| 180 \| 270` |
-| Models | `page: number` (from 1), `zoom: number \| 'page-width' \| 'page-fit'` |
-| Outputs | `loaded`, `failed`, `passwordRequired` (`'needed' \| 'wrong'`) |
-| Readable signals | `status` (`'idle' \| 'loading' \| 'ready' \| 'failed'`), `pageCount`, `progress` (0 to 1, or `null` when the size is unknown) |
+| Kind             | Members                                                                                                                                                                    |
+| :--------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Provider         | `provideWjPdf({ assets: string, renderWorker?: 'auto' \| boolean })`; `'auto'` is the default and follows the table of step 1                                              |
+| Inputs           | `src: string \| URL \| Uint8Array \| { url, headers?, withCredentials? } \| null`, `password: string \| null`, `rotation: 0 \| 90 \| 180 \| 270`                           |
+| Models           | `page: number`, `zoom: number \| 'page-width' \| 'page-fit'`                                                                                                               |
+| Outputs          | `loaded: { pageCount }`, `failed: WjPdfError`, `passwordRequired: { reason: 'needed' \| 'wrong', submit(password) }`, `pageFailed: { page, cause }`                        |
+| Readable signals | `status: 'idle' \| 'loading' \| 'password' \| 'ready' \| 'failed'`, `error`, `pageCount`, `progress` (0 to 1, or `null` when the size is unknown), `effectiveZoom: number` |
+| Method           | `goTo(page, position?)`; the position is a part of the height, 0 to 1                                                                                                      |
 
-A `Uint8Array` is copied before it reaches pdf.js, which takes ownership of what it is given.
+`WjPdfError` has `kind: 'network' | 'invalid' | 'version' | 'unknown'`, `httpStatus?` and `cause`.
+
+Rules:
+
+- **`zoom`**: 1 is 100 %, that is 96 CSS pixels for an inch of paper. The default is `'page-width'`, which uses the width of
+  page 1. Numbers are kept between 0.1 and 10. The component writes `zoom` only for Ctrl and wheel, which is also the pinch
+  of a trackpad. `effectiveZoom` gives the number in use, from which a "+" button starts.
+- **`page`**: starts from 1. A value is a request only when it changes, so a value the component itself announced is not a
+  new request, and an app that does not update it does not pull the view back. A page asked for before loading is kept, then
+  brought within range. A new `src` starts from page 1, unless the app changes `page` with it or while it loads.
+- **`src`**: bytes are copied, because pdf.js takes ownership of them. An object with the same content is not a new source.
+- **Sizes**: until a page is opened, it is taken to be as large as page 1. The place is kept when the real size arrives.
+
+| Event                                                       | `status`      | Output                       |
+| :---------------------------------------------------------- | :------------ | :--------------------------- |
+| Password needed, and no `password` given                    | `password`    | `passwordRequired`, `needed` |
+| `password` or `submit()` was wrong, also the same one twice | `password`    | `passwordRequired`, `wrong`  |
+| 404, or no network                                          | `failed`      | `failed`, `network`          |
+| Damaged file                                                | `failed`      | `failed`, `invalid`          |
+| Worker and API of different versions                        | `failed`      | `failed`, `version`          |
+| One page cannot be drawn                                    | stays `ready` | `pageFailed`                 |
 
 ## Alternatives considered
 
-| Alternative | Why not |
-| :-- | :-- |
-| Use or extend ng2-pdf-viewer | It already has signal inputs, but the state stays in Mozilla's `PDFViewer`. Virtual scroll and queue could not be shared with React and Vue as signals. |
-| Wrap `pdf_viewer.mjs` ourselves | Less code, but the same two sources of truth, 169 kB of CSS and up to 52 kB more gzip. |
-| PDFium in WebAssembly, as EmbedPDF does | Not evaluated. It would replace the pdf.js core that was asked for. |
-| Put it in the wj-grid repository | wj-grid allows no dependency but Angular and `tslib`. |
-| Angular only, no shared engine | Simpler at first. The spike shows the shared engine costs one signals file and one `watch` function. |
+| Alternative                                          | Why not                                                                                                                                                                                                                              |
+| :--------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Use ng2-pdf-viewer, with the render worker turned on | **The strongest alternative**: it exists and is as fast. It is right if Angular alone is needed and its behaviour is enough. The state stays in Mozilla's `PDFViewer`, the bundle is larger, and it gives nothing for React and Vue. |
+| Wrap `pdf_viewer.mjs` ourselves                      | Less code, but the same two sources of truth and 169 kB of CSS.                                                                                                                                                                      |
+| PDFium in WebAssembly, as EmbedPDF does              | Not evaluated: building on pdf.js is a condition of the project.                                                                                                                                                                     |
+| A second project inside the wj-grid repository       | Possible: the rule on dependencies there is about the library. It would share CI and tooling, and mix the releases, issues and CI time of two products.                                                                              |
+| Angular only, no shared engine                       | Simpler at first. In the prototype the shared engine cost one signals file, one `watch` function and a small component for each framework.                                                                                           |
 
 ## Risks
 
-| Risk | Mitigation |
-| :-- | :-- |
-| Safari and mobile: canvas memory limits, no or partial OffscreenCanvas | Step 2 tests them before the engine is written. Canvas area is capped, and the render worker falls back to the main thread. |
-| The render worker of pdf.js is new | It is an option. Tests run with it on and off. |
-| A pdf.js release changes the core API | Peer range limited to one major. CI runs the contract tests against the newest release each week. |
-| Hostile PDFs | Link URLs are limited to `http`, `https`, `mailto` and `tel`. PDF scripting is never enabled. CSP is tested. |
-| Text selection breaks when a page leaves the DOM | Pages that hold part of the selection stay mounted. |
-| Maintenance of three packages | React and Vue start only after Angular 0.2, and must pass the same contract tests. |
+| Risk                                                          | Mitigation                                                                                                                                                                                 |
+| :------------------------------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Safari and phones: memory limits, no or partial render worker | Step 1 tests them before anything is built. D9 limits the canvas. Without the render worker the page is drawn on the main thread, which the prototype does at the level of ng2-pdf-viewer. |
+| The render worker is a recent part of pdf.js                  | It can be turned off. Contract tests run in both modes from step 7. If it dies while drawing, the page is drawn once more on the main thread.                                              |
+| A pdf.js release changes the core API                         | The peer range is one major, from 6.5.438. A weekly CI job runs the contract tests against the newest release (step 11).                                                                   |
+| Hostile PDFs                                                  | Link URLs are limited to `http`, `https`, `mailto` and `tel`. PDF scripting is never enabled. The contract tests run under the CSP given in Evidence.                                      |
+| Little gain over ng2-pdf-viewer for an Angular-only app       | The owner decides after step 1, with the numbers of the real browsers.                                                                                                                     |
+| Three packages to maintain                                    | React and Vue start only after Angular 0.2, and pass the same contract tests.                                                                                                              |
 
 ## Open decisions
 
-The plan assumes the value in the second column until the owner decides otherwise.
+The plan assumes the second column. Step 1 does not depend on any of them. Step 2 waits for the first two.
 
-| Decision | Assumed |
-| :-- | :-- |
-| Name | repository `wj-pdf`, packages `@wojciechjablonski/pdf-*`, selector `wj-pdf-viewer` |
-| Repository | a new one, next to wj-grid |
-| Fillable forms | after 1.0; they need pdf.js's `AnnotationLayer` |
-| Printing | after 1.0; it needs every page drawn at print resolution |
+| Decision       | Assumed                                                       |
+| :------------- | :------------------------------------------------------------ |
+| Name           | packages `@wojciechjablonski/pdf-*`, selector `wj-pdf-viewer` |
+| Repository     | its own, `wojciechjablonski96/wj-pdf`, private for now        |
+| Browsers       | the list in Goals                                             |
+| Fillable forms | after 1.0; they need pdf.js's `AnnotationLayer`               |
+| Printing       | after 1.0; it needs every page drawn at print resolution      |
 
 ## Detailed Implementation Plan
 
-Each step is one GitHub issue, one branch and one pull request. Step numbers are replaced by issue numbers
-once the issues exist. Every step ends with lint, format check, unit tests and contract tests green.
+Each step is one GitHub issue, one branch and one pull request. Step N is issue #N. From step 2 on, every step ends with lint, format check, unit tests and contract tests green.
 
-"Contract tests" are Playwright tests in `e2e/contract/` that know only the DOM and the public API, so that the
-same files run against Angular, React and Vue.
-
-Layout of the repository:
+- `core/`, `ng/` and `public-api.ts` are in `projects/wj-pdf/src/`. Every source file has its spec beside it.
+- Unit tests run in Vitest browser mode, because they need real workers and canvases. Core specs do not use `TestBed`.
+- **Contract tests** (`e2e/contract/`, Playwright) know only the DOM and the test page. The page is
+  `e2e/hosts/<framework>/` and sets `window.host = { set(values), get(), close() }`, with the names of the public API. The same
+  files run for each framework.
+- A step adds the fixtures it needs to `e2e/fixtures/`, made by a script or with a licence that allows it.
+- A step that changes the public API updates `public-api.ts`, the API report and, from step 11, the docs.
 
 ```text
 projects/wj-pdf/src/core/      engine, no framework
 projects/wj-pdf/src/ng/        Angular component
 projects/wj-pdf-docs/          documentation and live examples
 packages/react/  packages/vue/ components of milestone M4
-e2e/contract/  e2e/bench/  e2e/fixtures/
+e2e/contract/  e2e/hosts/  e2e/bench/  e2e/fixtures/
 ```
 
 ### Order
 
-| Milestone | Steps | Result |
-| :-- | :-- | :-- |
-| M0 Foundations | 1, 2 | repository, CI, and a yes or no on Safari and mobile |
-| M1 Angular 0.1 | 3 to 10 | first release: read, scroll, zoom, select, follow links |
-| M2 Angular 0.2 | 11 to 14 | search, outline, thumbnails, accessibility |
-| M3 Angular 1.0 | 15, 16 | SSR, stable API |
-| M4 React and Vue | 17 to 19 | the two other packages |
+| Milestone        | Steps    | Result                                                          |
+| :--------------- | :------- | :-------------------------------------------------------------- |
+| M0 Foundations   | 1, 2     | an answer on Safari and phones; workspace and CI                |
+| M1 Angular 0.1   | 3 to 11  | first release: read, scroll, zoom, rotate, select, follow links |
+| M2 Angular 0.2   | 12 to 15 | search, outline, thumbnails, accessibility                      |
+| M3 Angular 1.0   | 16 to 18 | SSR, right-to-left, stable API                                  |
+| M4 React and Vue | 19 to 21 | the two other packages                                          |
 
-After step 3, steps 4 and 5 can go in parallel. After step 8, steps 9 and 10 can. Steps 11, 12 and 13 can go
-in parallel. M4 needs M2, not M3.
+These can go in parallel, and the second to merge rebases:
 
-### Step 1: Create the workspace and CI
+- 4 and 5, after 3. They share no file: step 5 takes the canvas limit as a parameter.
+- 8 and 9, after 7. Both change `core/engine.ts` and `core/viewer.css`.
+- 12, 13 and 14, after 11. They share `public-api.ts`, the API report and the docs: merge in this order.
 
-- **Depends on:** the name and repository decisions.
-- **Files:** `package.json`, `angular.json`, `tsconfig.json`, `eslint.config.js`, `CLAUDE.md`, `.github/workflows/ci.yml`,
-  `projects/wj-pdf/**`, `e2e/fixtures/make-pdf.mjs`, `playwright.config.ts`.
-- **Do:** Angular library with ng-packagr, Vitest and Playwright. Copy the conventions of wj-grid (Conventional
-  Commits, release-please, API report). ESLint forbids `@angular/*` in `core/`, except in `core/signals.ts`. The
-  fixtures are generated: 500 mixed pages, 40 heavy pages, one encrypted, one rotated, one with an outline.
-- **Test:** an empty component renders in a test app built from the packed library.
-- **Done when:** CI is green, and an Angular import added to a core file fails the lint.
+M4 needs M2, not M3. Step 19 does not overlap with 16 and 17: finish one side first, as both change the contract tests.
 
-### Step 2: Try Safari, Firefox and mobile
+### Step 1: Try the prototype on Firefox, Safari and phones
 
-- **Depends on:** 1.
-- **Files:** `e2e/bench/**`, `docs/analysis/browsers.md`. Uses the engine in `docs/analysis/spike/`, not library code.
-- **Do:** run the spike in Playwright's Firefox and WebKit, on one real iPhone and one real Android phone. Measure
-  first page, frame time, main-thread blocking and peak canvas area, with the render worker on and off.
-- **Done when:** `browsers.md` gives the numbers, the cap on canvas area, the default for the render worker per
-  browser, and a go or no-go. **On a no-go, stop and revise this plan.**
+- **Depends on:** nothing.
+- **Files:** `docs/analysis/spike/**`, `docs/analysis/browsers.md` (new).
+- **Do:** a page in the spike that runs the measures by itself and shows the results, so that a phone needs only its address
+  on the local network. It measures first ink, finished page, frame p95 and the longest gap between two frames, because
+  `longtask` entries may not exist outside Chromium. It grows a canvas until it fails, to find the limit. Run it in
+  Playwright's Firefox and WebKit, in Safari on a real iPhone and in Chrome on a real Android phone, with the render worker on
+  and off. Compare the modern and the legacy build of pdf.js.
+- **Proposed limits, on a real text document:** finished page within 2 s on a computer and 4 s on a phone; frame p95 within
+  34 ms; no gap over 200 ms; a scroll through the 500 pages without a crash or a blank page.
+- **Done when:** `browsers.md` has the numbers, the canvas limit, the default of `renderWorker` for each browser, the build of
+  pdf.js to use and whether the Custom Highlight API is everywhere. The owner then says go or no-go. The real iPhone decides
+  for iOS. **On a no-go, stop and revise this plan.**
 
-### Step 3: Signals, layout and anchor
+### Step 2: Create the workspace and CI
+
+- **Depends on:** 1, and the name and repository decisions.
+- **Files:** `package.json`, `angular.json`, `tsconfig.json`, `eslint.config.js`, `.prettierrc`, `CLAUDE.md`,
+  `.github/workflows/ci.yml`, `sonar-project.properties`, `release-please-config.json`, `.release-please-manifest.json`,
+  `projects/wj-pdf/**`, `playwright.config.ts`, `e2e/hosts/angular/**`, `e2e/contract/smoke.spec.ts`, `e2e/fixtures/make-pdf.mjs`.
+- **Do:** Angular library with ng-packagr. Copy from wj-grid the lint, format, API report, commit and release conventions, with
+  both of its lint rules against framework imports: `core/` may import `@angular/*` only in `core/signals.ts`. CI installs Chromium,
+  Firefox and WebKit, runs SonarQube (project key
+  `wojciechjablonski96_wj-pdf_2cde0214-3c1b-4490-9125-8044487a4a69`) with the repository secrets `SONAR_TOKEN` and
+  `SONAR_HOST_URL`, and ends in one `ci-ok` job. The
+  fixtures are the 500 mixed pages and the 40 heavy pages.
+- **Test:** the smoke test opens the Angular host, built from the packed library, and finds the empty component.
+- **Done when:** CI is green in three browser engines, the API report exists, and an Angular import added to another core file
+  fails the lint. Then `main` is protected and requires `ci-ok`.
+
+### Step 3: Signals, layout and place
 
 - **Depends on:** 2.
-- **Files:** `core/signals.ts`, `core/layout.ts`, `core/place.ts`, and their specs.
-- **Do:** page offsets from sizes, scale and rotation; page at a position by binary search; visible range with one
-  page of margin; the anchor of D4 with `scrolled(top)`, `goTo(page)` and `restore()`.
-- **Test:** 0 and 1 page; mixed sizes; zoom from page 41 keeps page and part; a page size that arrives late above the
-  current page does not move it; the last page is reached at the end of the scroll.
-- **Done when:** the reported page never changes because of a zoom or a resize.
+- **Files:** `core/signals.ts`, `core/layout.ts`, `core/place.ts`.
+- **Do:** `signal`, `computed`, `untracked` and `batch`. Page offsets from sizes and scale, with a gap of 10 px and a side margin
+  of 24 px in all; page at a position by binary search; range of mounted pages. The anchor of D4, with
+  `scrolled(top)`, `goTo(page, position?)` and `restore()`.
+- **Test:** 0, 1 and 2,000 pages; mixed sizes; zoom from page 41 keeps page and part; a late page size above the current page does
+  not move it; `goTo` to a last page shorter than the window reports the last page; `goTo` to a position in the current page.
+- **Done when:** the tests pass, and no test sees the page change because of a zoom, a resize or a late size.
 
 ### Step 4: Load documents
 
 - **Depends on:** 3.
-- **Files:** `core/loader.ts`, `core/config.ts`, and their specs.
-- **Do:** `src` of every type in the API; progress; password asked and wrong password; clean-up of D8; a load that
-  is replaced before it ends reports nothing.
-- **Test:** URL, bytes (the caller's array is still usable afterwards), 404, damaged file, right and wrong password,
-  change of `src` while loading.
-- **Done when:** 20 changes of document leave no worker beyond those of the open one.
+- **Files:** `core/loader.ts`, `core/config.ts`, `core/errors.ts`.
+- **Do:** import pdf.js on demand (D7), the choice and fallback of the render worker, every kind of `src`, progress, the password flow
+  and the table of events above, the clean-up of D8. A load replaced before it ends reports nothing.
+- **Fixtures:** one encrypted (made with `qpdf`), one damaged.
+- **Test:** each row of the table of events; bytes that the caller can still use afterwards; change of `src` while loading;
+  global settings of pdf.js already set.
+- **Done when:** the tests pass, and 20 changes of document leave only the workers of the open one.
 
 ### Step 5: Render queue
 
 - **Depends on:** 3.
-- **Files:** `core/render-queue.ts`, `core/page-canvas.ts`, and their specs.
-- **Do:** D5 and D6. The first drawing of a page is shown while it grows; a redraw replaces the old canvas only when
-  finished. The canvas is limited to the area found in step 2.
-- **Test:** order by distance from the current page; cancel while waiting and while drawing; one failed page does
-  not stop the queue; canvas released when the page leaves.
-- **Done when:** in the bench, on the heavy file, the first drawing is visible within 1.2 times ng2-pdf-viewer's time with
-  the render worker on, and with it off the tasks over 50 ms while scrolling sum to no more than ng2-pdf-viewer's.
+- **Files:** `core/render-queue.ts`, `core/page-canvas.ts`.
+- **Do:** D5, D6 and D9.
+- **Test:** order by priority and distance; page and thumbnail with the same number do not replace each other; cancel while
+  waiting and while drawing; a failed page does not stop the queue; every canvas is released, also of a cancelled redraw; on the
+  main thread the canvas is attached only when finished; a page above the limit gets a smaller canvas.
+- **Done when:** the tests pass.
 
-### Step 6: Angular component
+### Step 6: Engine
 
 - **Depends on:** 4, 5.
-- **Files:** `ng/viewer.ts`, `ng/provide.ts`, `ng/viewer.css`, `public-api.ts`, `e2e/contract/viewer.spec.ts`.
-- **Do:** the API of 0.1 without `rotation`. `page` and `zoom` written by the component are not taken as new
-  requests when they come back. A `page` out of range is clamped.
-- **Test (contract):** two-way `page` and `zoom`; jump to 400; zoom keeps the place; at most the visible pages plus two
-  in the DOM; no iframe; no worker after destroy.
-- **Done when:** the contract tests pass zoneless, in the three browser engines.
+- **Files:** `core/engine.ts`, `core/watch.ts`, `core/viewer.css`.
+- **Do:** join the parts as in D2: state, scroll and resize listeners, late page sizes, `load`, `paint`, `goTo`, `keepPlace`, and the
+  rules on `page`. Everything is tested here with a `watch` written for the tests, without a component.
+- **Test:** a page asked for before loading; a new `src` with and without a new `page`; two engines on one page do not notify each
+  other; destroying while loading and while drawing.
+- **Done when:** the tests pass, and a scroll through the 500 pages and back leaves the canvas count and the number of open pages at
+  their starting level.
 
-### Step 7: Text layer and selection
-
-- **Depends on:** 6.
-- **Files:** `core/text-layer.ts`, `ng/viewer.css`, `e2e/contract/text.spec.ts`.
-- **Do:** pdf.js `TextLayer` over the canvas, scaled by CSS. Pages holding part of the selection stay mounted.
-- **Test:** text copied from the real document equals the expected text; a selection from page 2 to page 6 survives scrolling.
-- **Done when:** the text boxes cover the glyphs at zoom 0.5, 1 and 3.
-
-### Step 8: Links
+### Step 7: Angular component
 
 - **Depends on:** 6.
-- **Files:** `core/links.ts`, its spec, `e2e/contract/links.spec.ts`.
-- **Do:** real `<a>` elements. Internal links go to page and position. External ones open in a new tab with
-  `rel="noopener noreferrer"`, only for the schemes listed in Risks.
-- **Test:** named and explicit destinations; a `javascript:` link is not rendered; keyboard focus and Enter.
-- **Done when:** the contract tests pass and `ecc:security-reviewer` has no open finding.
+- **Files:** `ng/viewer.ts`, `ng/provide.ts`, `public-api.ts`, `e2e/hosts/**`, `e2e/contract/viewer.spec.ts`, `e2e/bench/**`.
+- **Do:** the API of 0.1 without `rotation` and `'page-fit'`, zoneless, with `ViewEncapsulation.None` for the shared stylesheet. The bench
+  opens this component and ng2-pdf-viewer with the same render setting.
+- **Test (contract, under the CSP, render worker on and off):** two-way `page` and `zoom`; an initial page of 41; jump to 400; the last page;
+  zoom keeps the place; Ctrl and wheel; password, 404 and progress; at most the visible pages plus two mounted; no iframe; no
+  worker after closing.
+- **Done when:** the contract tests pass in the three engines, and the bench is within these limits on the heavy file, with the render
+  worker on and off: first ink within 1.3 times and frame p95 within 1.1 times those of ng2-pdf-viewer. Protocol: Chromium, five
+  alternated runs in one session, medians, on the developer's machine, with the output in the pull request. If a limit is missed,
+  the owner decides before the merge.
 
-### Step 9: Rotation and page fit
+### Step 8: Text layer and selection
 
-- **Depends on:** 7, 8.
-- **Files:** `core/layout.ts`, `core/page-canvas.ts`, `core/text-layer.ts`, `core/links.ts`, `ng/viewer.ts`, contract tests.
-- **Do:** `rotation` added to the page's own rotation, and `zoom="page-fit"`.
-- **Test:** text and links line up at the four rotations, also on a page rotated in the file.
-- **Done when:** a rotation keeps the current page.
+- **Depends on:** 7.
+- **Files:** `core/text-layer.ts`, `core/engine.ts`, `core/viewer.css`, `e2e/contract/text.spec.ts`.
+- **Do:** pdf.js `TextLayer` over the canvas, scaled by CSS, and D10.
+- **Fixtures:** a text document made by printing a page of ours to PDF with Chromium.
+- **Test:** the copied text equals the expected text; a selection from page 2 to page 6 survives scrolling to page 100, and its canvases are
+  released; a selection over 50 pages ends at the 50th.
+- **Done when:** the contract tests pass, and at zoom 0.5, 1 and 3 at least 99 % of the dark pixels of the page are inside the text boxes.
 
-### Step 10: Documentation site and release 0.1
+### Step 9: Links
 
-- **Depends on:** 7, 8; includes 9 if merged.
-- **Files:** `projects/wj-pdf-docs/**`, `README.md`, `docs/releasing.md`, `e2e/bench/**`.
-- **Do:** install page with the assets entry and the CSP; live examples (basic, own toolbar, password, bytes from an
-  API); bench in CI with budgets.
-- **Done when:** a new Angular app following only the install page shows a PDF. Publishing on npm needs the owner's go.
+- **Depends on:** 7.
+- **Files:** `core/links.ts`, `core/destinations.ts`, `core/engine.ts`, `core/viewer.css`, `e2e/contract/links.spec.ts`.
+- **Do:** real `<a>` elements. Internal links go to page and position, through one function that resolves destinations and that the outline
+  uses later. External ones open in a new tab with `rel="noopener noreferrer"`. A link with a scheme not listed in Risks, or without a
+  target, is not rendered.
+- **Fixtures:** named and explicit destinations, a link without target, links with `javascript:`, `data:` and `file:`.
+- **Test:** each fixture; keyboard focus and Enter; a link to another position of the same page.
+- **Done when:** the contract tests pass, and `ecc:security-reviewer` was run and its findings answered in the pull request.
 
-### Step 11: Search
+### Step 10: Rotation and page fit
 
-- **Depends on:** 10.
-- **Files:** `core/search.ts`, `ng/search.ts`, specs, `e2e/contract/search.spec.ts`.
-- **Do:** `viewer.search` with `query`, `matchCase`, `wholeWord`, `hits`, `current`, `next()`, `previous()`. Text is read
-  page by page and kept; hits are painted with the CSS Custom Highlight API, and with elements where it is missing.
-- **Test:** hits across lines and hyphens; accents; a new query cancels the old one; next wraps around.
-- **Done when:** 500 pages take less than 2 s and no task blocks the main thread over 50 ms.
-
-### Step 12: Outline
-
-- **Depends on:** 10.
-- **Files:** `core/outline.ts`, `ng/outline.ts`, specs, contract tests.
-- **Do:** `<wj-pdf-outline [viewer]>` as an ARIA tree. The entry of the current page is marked.
-- **Test:** nested entries, entry without destination, document without outline, arrow keys.
+- **Depends on:** 8, 9.
+- **Files:** `core/layout.ts`, `core/page-canvas.ts`, `core/text-layer.ts`, `core/links.ts`, `core/viewer.css`, `ng/viewer.ts`,
+  `e2e/contract/rotation.spec.ts`.
+- **Do:** `rotation`, added to the rotation written in the page, and `zoom="page-fit"`, which shows the whole current page.
+- **Fixtures:** a document with pages rotated in the file.
+- **Test:** the measure of step 8 at the four rotations; a link lands on its text; `page-fit` in a wide and in a tall window; a rotation
+  keeps the current page.
 - **Done when:** the contract tests pass.
 
-### Step 13: Thumbnails
+### Step 11: Documentation site and release 0.1
 
 - **Depends on:** 10.
-- **Files:** `core/thumbnails.ts`, `ng/thumbnails.ts`, specs, contract tests.
-- **Do:** `<wj-pdf-thumbnails [viewer]>`, a virtual list. Its drawings use the viewer's queue, after all its pages.
-- **Test:** 500 pages; the current page is marked and scrolled into view; pages of the viewer are drawn first.
-- **Done when:** the first page in the bench is not slower than without thumbnails.
+- **Files:** `projects/wj-pdf-docs/**`, `README.md`, `docs/releasing.md`, `angular.json`, `.github/workflows/ci.yml`,
+  `.github/workflows/pdfjs-latest.yml`.
+- **Do:** install page with the assets entry and the CSP; live examples (basic, own toolbar, password, bytes from an API); limits, such
+  as D10; the weekly job against the newest pdf.js.
+- **Test:** each example opens without console errors.
+- **Done when:** a new Angular app that follows only the install page shows a PDF. npm accepts a workflow only for a package that
+  exists, so the first publish is by hand, and needs the owner's go.
 
-### Step 14: Accessibility and release 0.2
+### Step 12: Search
 
-- **Depends on:** 11, 12, 13.
-- **Files:** `core/struct-tree.ts`, `core/i18n.ts`, `ng/**`, `docs/accessibility.md`.
-- **Do:** page landmarks and labels; keyboard scrolling; the structure tree of tagged PDFs; texts that the app can translate.
-- **Test:** axe without violations; keyboard only through document, links and outline.
-- **Done when:** NVDA and VoiceOver were tried by hand and `accessibility.md` says what they read.
+- **Depends on:** 11.
+- **Files:** `core/search.ts`, `core/engine.ts`, `core/viewer.css`, `ng/viewer.ts`, `public-api.ts`, `e2e/contract/search.spec.ts`.
+- **Do:** D11. `viewer.search` with the writable signals `query: string`, `matchCase: boolean`, `wholeWord: boolean`, the readable ones
+  `hits: readonly { page, start, end }[]`, `current: number | null`, `status: 'idle' | 'searching' | 'done'`, and `next()` and `previous()`.
+  `cafe` finds `café` unless `matchCase` is on.
+- **Fixtures:** accents, hits across lines and hyphens.
+- **Test:** each fixture; a new query cancels the old one; next wraps around; a hit on a page not mounted is shown after `next()`; two viewers
+  on one page do not touch each other's hits.
+- **Done when:** the contract tests pass, and in Chromium on CI a search over the 500 pages takes less than 5 s with no gap between frames over
+  100 ms.
 
-### Step 15: SSR and right-to-left
+### Step 13: Outline
 
-- **Depends on:** 14.
-- **Files:** `ng/viewer.ts`, `core/config.ts`, `e2e/ssr/**`, contract tests.
-- **Do:** pdf.js is imported only in the browser. The server renders the empty frame. Right-to-left pages and text.
-- **Done when:** an SSR app builds, renders and hydrates without warnings.
+- **Depends on:** 11.
+- **Files:** `core/outline.ts`, `ng/outline.ts`, `public-api.ts`, `e2e/contract/outline.spec.ts`.
+- **Do:** `<wj-pdf-outline [viewer]>` as an ARIA tree (D12), with `core/destinations.ts`. The entry of the current page is marked.
+- **Fixtures:** nested entries, an entry without destination.
+- **Test:** each fixture; a document without outline; arrow keys, Home, End and Enter.
+- **Done when:** the contract tests pass.
 
-### Step 16: Stable API and release 1.0
+### Step 14: Thumbnails
+
+- **Depends on:** 11.
+- **Files:** `core/thumbnails.ts`, `core/render-queue.ts`, `ng/thumbnails.ts`, `public-api.ts`, `e2e/contract/thumbnails.spec.ts`.
+- **Do:** `<wj-pdf-thumbnails [viewer]>`, a virtual list (D12). Its drawings use the viewer's queue at the lower priority of D5.
+- **Test:** 500 pages with a limited number of thumbnails mounted; the current page is marked and scrolled into view; pages are drawn first.
+- **Done when:** the contract tests pass, and in the bench the median first ink of the viewer is within 10 % of that without thumbnails.
+
+### Step 15: Accessibility, texts and release 0.2
+
+- **Depends on:** 12, 13, 14.
+- **Files:** `core/struct-tree.ts`, `core/i18n.ts`, `ng/**`, `public-api.ts`, `docs/accessibility.md`, `e2e/contract/a11y.spec.ts`.
+- **Do:** a label for the document and for each page; keyboard scrolling; the structure tree of tagged PDFs; `provideWjPdf({ texts })`.
+- **Fixtures:** a tagged document with headings, a list and a picture with a description.
+- **Test:** axe finds no violation; document, links, outline and thumbnails are used with the keyboard alone; every text can be replaced.
+- **Done when:** the contract tests pass, and NVDA and VoiceOver, tried by hand, read the page number, the headings, the text in order and
+  the description of the picture. The release needs the owner's go.
+
+### Step 16: Server-side rendering
 
 - **Depends on:** 15.
+- **Files:** `ng/viewer.ts`, `ng/provide.ts`, `e2e/hosts/angular-ssr/**`, `e2e/contract/ssr.spec.ts`.
+- **Do:** the server renders the empty container with the label. pdf.js is already imported on demand (step 4).
+- **Test:** the SSR host builds, renders and hydrates.
+- **Done when:** the server does not load pdf.js, and there is no warning on the server or in the console.
+
+### Step 17: Right-to-left documents
+
+- **Depends on:** 15.
+- **Files:** `core/text-layer.ts`, `core/search.ts`, `core/viewer.css`, `e2e/contract/rtl.spec.ts`.
+- **Do:** selection and search in Arabic and Hebrew documents, and a viewer inside a page with `dir="rtl"`. The pages still go from top to
+  bottom.
+- **Fixtures:** one Arabic and one Hebrew document.
+- **Test:** the copied text is in reading order; a word is found; scrolling and links work inside `dir="rtl"`.
+- **Done when:** the contract tests pass.
+
+### Step 18: Stable API and release 1.0
+
+- **Depends on:** 16, 17.
 - **Files:** `public-api.ts`, the API report, `docs/stability.md`, the documentation.
-- **Do:** review every public name; say what is stable; state the supported range of pdf.js and browsers.
-- **Done when:** `egm:egm-synthesizer` and `ecc:typescript-reviewer` have no open blocker. Publishing needs the owner's go.
+- **Do:** review every public name; say what is stable; state the supported range of pdf.js and of browsers.
+- **Done when:** `egm:egm-synthesizer` on `stability.md` and `ecc:typescript-reviewer` on the library were run, and their blockers are solved
+  or answered. The release needs the owner's go.
 
-### Step 17: Build the engine without Angular
+### Step 19: Build the engine without Angular
 
-- **Depends on:** 14.
-- **Files:** `core/signals.own.ts`, `packages/build.mjs`, `e2e/contract/**`.
-- **Do:** our own signals in place of Angular's (D3); contract tests take the framework as a parameter.
+- **Depends on:** 15.
+- **Files:** `core/signals.own.ts`, `packages/build.mjs`, `package.json`, `.github/workflows/ci.yml`, `release-please-config.json`,
+  `playwright.config.ts`.
+- **Do:** our own signals; the build replaces `core/signals.ts` with them (D3); the contract tests take the framework as a parameter; the release
+  configuration for three packages, where a change in the core releases all three (#796 D5).
 - **Test:** the core specs run against both signal files.
-- **Done when:** the bundle contains no `@angular`.
+- **Done when:** neither the bundle nor the published types name `@angular`, and a trial run of the release tool proposes three versions for a
+  change in the core.
 
-### Step 18: React package
+### Step 20: React package
 
-- **Depends on:** 17.
-- **Files:** `packages/react/**`, documentation pages.
-- **Do:** `<PdfViewer src page onPageChange zoom onZoomChange>`, controlled and uncontrolled, React 19.
-- **Test:** all contract tests, also in StrictMode; a controlled `page` with a late parent update does not move the view.
-- **Done when:** the contract tests pass. Publishing needs the owner's go.
+- **Depends on:** 19.
+- **Files:** `packages/react/**`, `e2e/hosts/react/**`, documentation pages.
+- **Do:** `PdfViewer`, `PdfOutline`, `PdfThumbnails` and `configurePdf()` for React 19, with the whole API of 0.2. A model becomes `page` and
+  `onPageChange`, an output `onLoaded`, and the readable signals and `search` come from the hook `usePdfViewer()`.
+- **Test:** all contract tests but the SSR one, also in StrictMode; a parent that updates `page` late or never does not move the view.
+- **Done when:** the tests pass. The first publish is by hand and needs the owner's go.
 
-### Step 19: Vue package
+### Step 21: Vue package
 
-- **Depends on:** 17.
-- **Files:** `packages/vue/**`, documentation pages.
-- **Do:** `<PdfViewer :src v-model:page v-model:zoom>`, Vue 3.5.
-- **Test:** all contract tests.
-- **Done when:** the contract tests pass. Publishing needs the owner's go.
+- **Depends on:** 20, so that what React teaches is used here, as in #796 D9.
+- **Files:** `packages/vue/**`, `e2e/hosts/vue/**`, documentation pages.
+- **Do:** the same components for Vue 3.5, with `v-model:page` and `v-model:zoom`, and `usePdfViewer()`.
+- **Test:** all contract tests but the SSR one.
+- **Done when:** the tests pass. The first publish is by hand and needs the owner's go.
 
 ## How to use this plan
 
-- **egm:** `/egm:egm-review` on this file. The line of "Detailed Implementation Plan" is the split it looks for.
-- **ecc:** `plan-orchestrate` on this file gives one command per step. Steps 1 and 17 may be reported as
-  blocked, because they read as build work: run them with `/ecc:orch-add-feature`.
-- **GitHub:** one milestone for each of M0 to M4, one issue per step. "Do" becomes *Scope*.
+- **GitHub:** one milestone for each of M0 to M4, one issue for each step. An issue carries the step and the decisions it cites, so that
+  it can be read alone.
+- **ecc:** `/ecc:orch-add-feature` with the number of the issue for each step from 2 on. Step 1 is a trial, not a feature.
+- **egm:** a step with open design questions, above all 6, 12 and 19, first gets a short design in `docs/designs/`, reviewed with
+  `egm:egm-synthesizer`.

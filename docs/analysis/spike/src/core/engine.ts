@@ -88,7 +88,8 @@ export class PdfEngine {
   }
   private draw(page: PDFPageProxy, surface: HTMLElement, scale: number) {
     const viewport = page.getViewport({ scale: scale * devicePixelRatio }), canvas = document.createElement('canvas'); canvas.width = Math.floor(viewport.width); canvas.height = Math.floor(viewport.height);
-    const isFirst = !surface.firstChild; if (isFirst) surface.append(canvas);
+    // Shown while it is drawn only by the render worker: on the main thread each slice would also paint the page.
+    const isFirst = !!GlobalWorkerOptions.rendererSrc && !surface.firstChild; if (isFirst) surface.append(canvas);
     const task = page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE, partialFrames: isFirst });
     // The old drawing stays, stretched by CSS, until the new one is ready.
     task.promise.then(() => { for (const c of surface.querySelectorAll('canvas')) if (c !== canvas) { c.width = 0; c.remove(); } surface.append(canvas); }, (e: Error) => { if (e.name !== 'RenderingCancelledException') console.error('render', e); });
