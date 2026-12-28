@@ -1,6 +1,6 @@
 # wj-pdf: a PDF viewer component built on signals
 
-Status: draft, revised after [the egm review](reviews/wj-pdf-plan-review.md) of 2026-12-28. The name is a working name.
+Status: draft, revised after [the egm review](reviews/wj-pdf-plan-review.md) of 2026-12-28.
 
 ## Terms
 
@@ -97,8 +97,9 @@ slow networks, password, rotation, right-to-left text, selection across pages th
   it, and the scroll events they cause do not write it. The current page is the one at the top edge of the window; when the
   user reaches the end of the scroll, it is the last page.
 - **D5. One render queue per viewer.** One drawing at a time. Jobs have a key and a priority: pages before thumbnails, then
-  the nearest to the current page, the next before the previous. A job is cancelled when its page is unmounted. With the
-  render worker the canvas is shown while it is drawn; on the main thread only when finished. A redraw replaces the old
+  the nearest to the current page, the next before the previous. A job is cancelled when its page is unmounted. When
+  the render worker really draws, the canvas is shown while it is drawn; on the main thread, also after a fallback of pdf.js,
+  only when finished. A redraw replaces the old
   canvas when finished.
 - **D6. Zoom is CSS first.** The old drawing is stretched at once, and pages are redrawn 150 ms after the scale stops
   changing. The scale of a drawing includes the pixel ratio of the screen, so a move to another screen redraws.
@@ -108,7 +109,8 @@ slow networks, password, rotation, right-to-left text, selection across pages th
   the page: we set them when they are empty, and otherwise use what is there and warn in development mode.
 - **D8. Everything opened has a clean-up.** Loading returns a function that destroys the task and its worker. An
   unmounted page releases its canvas, also that of an unfinished drawing, and calls pdf.js's `cleanup()`.
-- **D9. Canvas area is limited.** Above the limit that step 1 finds, a page is drawn at a lower resolution and stretched.
+- **D9. Canvas area is limited.** Above 16 megapixels, a guess until step 1 has measured an
+  iPhone, a page is drawn at a lower resolution and stretched.
 - **D10. A selection may keep pages mounted.** Visible pages and one on each side are mounted. Pages between the two ends of
   a selection also stay, with the text layer and without canvas, up to 50. The text copied from a longer selection ends
   at the 50th page, and the docs say so.
@@ -117,8 +119,9 @@ slow networks, password, rotation, right-to-left text, selection across pages th
   browser page, and each viewer adds and removes its own ranges.
 - **D12. Outline and thumbnails are separate components.** They take the viewer as input (`[viewer]="viewer"`), read its
   signals and call `goTo`. An app that does not use them does not download them.
-- **D13. One package per framework.** `@wojciechjablonski/pdf-angular`, then `pdf-react` and `pdf-vue`. Each contains the
-  shared source; there is no shared npm package. This is #796 D5. Names are assumed.
+- **D13. One package per framework.** `@wojciechjablonski/pdf-viewer-angular`, then `pdf-viewer-react`
+  and `pdf-viewer-vue`. Each contains the
+  shared source; there is no shared npm package. This is #796 D5.
 - **D14. Angular 22.2 is the minimum**, the same as wj-grid, so that one app can use both.
 
 ### Public API of 0.1
@@ -179,13 +182,13 @@ Rules:
 
 The plan assumes the second column. Step 1 does not depend on any of them. Step 2 waits for the first two.
 
-| Decision       | Assumed                                                       |
-| :------------- | :------------------------------------------------------------ |
-| Name           | packages `@wojciechjablonski/pdf-*`, selector `wj-pdf-viewer` |
-| Repository     | its own, `wojciechjablonski96/wj-pdf`, private for now        |
-| Browsers       | the list in Goals                                             |
-| Fillable forms | after 1.0; they need pdf.js's `AnnotationLayer`               |
-| Printing       | after 1.0; it needs every page drawn at print resolution      |
+| Decision       | Assumed                                                                       |
+| :------------- | :---------------------------------------------------------------------------- |
+| Name           | decided: packages `@wojciechjablonski/pdf-viewer-*`, selector `wj-pdf-viewer` |
+| Repository     | its own, `wojciechjablonski96/wj-pdf`, private for now                        |
+| Browsers       | the list in Goals                                                             |
+| Fillable forms | after 1.0; they need pdf.js's `AnnotationLayer`                               |
+| Printing       | after 1.0; it needs every page drawn at print resolution                      |
 
 ## Detailed Implementation Plan
 
@@ -239,6 +242,8 @@ M4 needs M2, not M3. Step 19 does not overlap with 16 and 17: finish one side fi
 - **Done when:** `browsers.md` has the numbers, the canvas limit, the default of `renderWorker` for each browser, the build of
   pdf.js to use and whether the Custom Highlight API is everywhere. The owner then says go or no-go. The real iPhone decides
   for iOS. **On a no-go, stop and revise this plan.**
+- **State:** the computer is measured, in [browsers.md](analysis/browsers.md). The iPhone is put off: step 2 can start without it,
+  this issue stays open, and 0.1 is not released before it is tried.
 
 ### Step 2: Create the workspace and CI
 
