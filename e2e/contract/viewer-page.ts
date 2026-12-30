@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 
-import type { HostInputs, HostState } from './host-api';
+import type { HostInputs, HostRotation, HostState } from './host-api';
 
 export const MIXED = '/fixtures/mixed.pdf';
 export const SMALL = '/fixtures/small.pdf';
@@ -91,6 +91,12 @@ export class ViewerPage {
 
   set(inputs: HostInputs): Promise<void> {
     return this.page.evaluate((given) => window.host.set(given), inputs);
+  }
+
+  /** Turns the pages, and waits until the reader sees them so. */
+  async turn(rotation: HostRotation): Promise<void> {
+    await this.set({ rotation });
+    await expect(this.page.locator(`.wj-pdf-turned-${rotation}`)).toBeAttached();
   }
 
   get(): Promise<HostState> {
@@ -215,18 +221,28 @@ export class ViewerPage {
     return copy.evaluate(({ text }) => text);
   }
 
-  /** Whether the text of a page of text.pdf, from 1, is where its letters are drawn. */
+  /**
+   * Whether the text of a page of text.pdf, from 1, is where its letters are drawn. All is measured as
+   * the reader sees it, after the turn of the page.
+   */
   inkUnderText(page: number): Promise<InkUnderText> {
     return this.text(page).evaluate((text, halfLine) => {
       const host = text.parentElement!;
       const canvas = host.querySelector('canvas')!;
-      const { width, height } = canvas;
+      const { a, b } = new DOMMatrix(getComputedStyle(host).transform);
+      const turn = Math.round(Math.atan2(b, a) / (Math.PI / 2));
+      const [width, height] =
+        turn % 2 ? [canvas.height, canvas.width] : [canvas.width, canvas.height];
       const edges = host.getBoundingClientRect();
-      const ratio = width / edges.width;
+      // One for each side: a canvas has whole pixels, and is stretched on its page.
+      const [across, down] = [width / edges.width, height / edges.height];
       const copy = new OffscreenCanvas(width, height).getContext('2d')!;
-      copy.drawImage(canvas, 0, 0);
+      copy.translate(width / 2, height / 2);
+      copy.rotate((turn * Math.PI) / 2);
+      copy.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
       const { data } = copy.getImageData(0, 0, width, height);
-      const isUpright = Number(text.getAttribute('data-main-rotation')) % 180 === 0;
+      const quarters = Number(text.getAttribute('data-main-rotation')) / 90 + turn;
+      const isUpright = quarters % 2 === 0;
       const zoom = Number(getComputedStyle(text).getPropertyValue('--wj-pdf-zoom'));
 
       /** 1 for each pixel under a box, with the boxes moved across the lines. */
@@ -235,10 +251,10 @@ export class ViewerPage {
         const context = new OffscreenCanvas(width, height).getContext('2d')!;
         for (const span of text.querySelectorAll('span')) {
           const box = span.getBoundingClientRect();
-          const left = Math.floor((box.left - edges.left + x) * ratio);
-          const top = Math.floor((box.top - edges.top + y) * ratio);
-          const right = Math.ceil((box.right - edges.left + x) * ratio);
-          const bottom = Math.ceil((box.bottom - edges.top + y) * ratio);
+          const left = Math.floor((box.left - edges.left + x) * across);
+          const top = Math.floor((box.top - edges.top + y) * down);
+          const right = Math.ceil((box.right - edges.left + x) * across);
+          const bottom = Math.ceil((box.bottom - edges.top + y) * down);
           context.fillRect(left, top, right - left, bottom - top);
         }
         return context.getImageData(0, 0, width, height).data;
